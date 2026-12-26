@@ -146,6 +146,10 @@ def adapt(name,imports,draw,extra='',pointer=''):
  p,=list((root/'features').rglob(name+'.tsx'))
  s=p.read_text()
  a=s.index('<GLCanvas')
+
+ if name=='TempoGraphCanvas':
+  s=s.replace('  const { mouseMode } = useTempoEditor()', '  "use no memo"\\n  const { mouseMode } = useTempoEditor()'.replace('\\n','\n'))
+  a=s.index('<GLCanvas')
  b=s.index('</GLCanvas>',a)+len('</GLCanvas>')
  tag=s[a:s.index('>\n',s.index('}}',a) if name=='ArrangeViewCanvas' else a)+1]
 
@@ -201,8 +205,8 @@ adapt('VelocityControlCanvas','import {useVelocityItems} from "../../hooks/useVe
 adapt('ArrangeViewCanvas','import {useArrangeNotes} from "../../hooks/useArrangeNotes"','c=>{for(const t of flatTracks)for(const r of t.rects)c.fillRect(r.x,r.y-scrollTop,Math.max(1,r.width),Math.max(1,r.height))}','  const flatTracks=useArrangeNotes()')
 adapt('TempoGraphCanvas','''import {transformEvents as flatEvents} from "../../helpers/transformEvents"
 import {useTempoItems as useFlatTempoItems} from "../../hooks/useTempoItems"
-import {useTempoTransform as useFlatTempoTransform} from "../../hooks/useTempoTransform"''','c=>graph(c,flatPoints.map(p=>p.bounds),flatEnd)','''  const {contentWidth:flatEnd}=useTickScroll()
-  const flatPoints=flatEvents(useFlatTempoItems(),useFlatTempoTransform().transform,flatEnd)''')
+''','c=>graph(c,flatPoints.map(p=>p.bounds),flatEnd)','''  const {contentWidth:flatEnd}=useTickScroll()
+  const flatPoints=flatEvents(useFlatTempoItems(),transform,flatEnd)''')
 adapt('LineGraphCanvas','','c=>graph(c,items,width+scrollLeft)')
 adapt('LyricsControl','','')
 
