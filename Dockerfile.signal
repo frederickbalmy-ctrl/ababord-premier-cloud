@@ -81,6 +81,128 @@ document.querySelector("#worklet").onclick = () => test("WorkletSynthesizer");
 JS
 sed -i '/main: path.resolve(import.meta.dirname, "edit.html"),/a\          audioTest: path.resolve(import.meta.dirname, "audio-test.html"),' app/vite.config.mts
 SETUP
+RUN python3 - <<'PY'
+from pathlib import Path
+import re
+root=Path('app/src')
+def change(path,a,b):
+ p=root/path
+ s=p.read_text()
+ assert s.count(a)==1,path
+ p.write_text(s.replace(a,b))
+change('components/OnInit/OnInit.tsx','await initMIDIDevice()', 'void initMIDIDevice().catch(console.warn)')
+(root/'components/FlatCanvas.tsx').write_text("""
+import {useLayoutEffect,useRef,type ComponentProps} from "react"
+import {useTheme} from "@emotion/react"
+import {useBeats} from "../hooks/useBeats"
+import {useTickScroll} from "../hooks/useTickScroll"
+export const flatMode = (() => {
+ if(typeof document === "undefined") return false
+ if(new URLSearchParams(location.search).get("graphics")==="2d") return true
+ try {
+ const probe=document.createElement("canvas")
+ const gl=probe.getContext("webgl2") || probe.getContext("webgl")
+ gl?.getExtension("WEBGL_lose_context")?.loseContext()
+ return !gl
+ } catch {return true}
+})()
+type Props=ComponentProps<"canvas"> & {width:number,height:number,cursor?:string,draw?:(c:CanvasRenderingContext2D)=>void}
+export function FlatCanvas({width,height,style,cursor,draw,...handlers}:Props){
+ const ref=useRef<HTMLCanvasElement>(null)
+ const beats=useBeats()
+ const {scrollLeft}=useTickScroll()
+ const theme=useTheme()
+ useLayoutEffect(()=>{
+ const el=ref.current
+ const c=el?.getContext("2d")
+ if(!el||!c||width<=0||height<=0)return
+ const d=Math.min(2,window.devicePixelRatio||1)
+ el.width=Math.ceil(width*d); el.height=Math.ceil(height*d)
+ c.scale(d,d)
+ c.translate(-scrollLeft,0)
+ for(const b of beats){
+ c.fillStyle=b.beat===0?theme.editorGridColor:theme.editorSecondaryGridColor
+ c.fillRect(Math.round(b.x),0,1,height)
+ }
+ c.fillStyle=c.strokeStyle=theme.themeColor
+ draw?.(c)
+ })
+ return <canvas {...handlers} ref={ref} data-renderer="2d" style={{backgroundColor:theme.editorBackgroundColor,...style,width,height,cursor,display:"block",touchAction:"none"}}/>
+}
+export function graph(c:CanvasRenderingContext2D,points:readonly {x:number,y:number}[],end:number){
+ for(const [i,p] of points.entries()){
+ const next=points[i+1]
+ c.fillRect(p.x,p.y,(next?.x??end)-p.x,2)
+ if(next)c.fillRect(next.x,p.y,1,next.y-p.y)
+ c.beginPath();c.arc(p.x,p.y,3,0,Math.PI*2);c.fill()
+ }
+}
+""".replace('flatMode','flatMode'))
+def adapt(name,imports,draw,extra='',pointer=''):
+ p,=list((root/'features').rglob(name+'.tsx'))
+ s=p.read_text()
+ a=s.index('<GLCanvas')
+ b=s.index('</GLCanvas>',a)+len('</GLCanvas>')
+ tag=s[a:s.index('>\n',s.index('}}',a) if name=='ArrangeViewCanvas' else a)+1]
+
+ if pointer: tag=tag.replace(*pointer)
+ tag=tag.replace('<GLCanvas','<FlatCanvas')[:-1]+(' draw={'+draw+'}' if draw else '')+' />'
+ snippet='flatMode ? ('+tag+') : ('+s[a:b]+')'
+ if name!='LyricsControl':snippet='{'+snippet+'}'
+ s=s[:a]+snippet+s[b:]
+ if extra:
+  index=s.index('  return (',s.index('const scrollXMatrix')) if name=='PianoRollCanvas' else s.rindex('  return (',0,s.index('<FlatCanvas'))
+  s=s[:index]+extra+'\n'+s[index:]
+ p.write_text('import {flatMode,FlatCanvas'+(',graph' if 'graph(' in draw else '')+'} from "../../../../components/FlatCanvas"\n'+imports+'\n'+s)
+adapt('PianoRollCanvas','''
+import {useNoteCoordTransform} from "../../hooks/useNoteCoordTransform"
+import {useNotes} from "../../hooks/useNotes"
+import {usePianoRollEditor} from "../../hooks/usePianoRollEditor"
+import {useDragNoteCenterGesture,useDragNoteLeftGesture,useDragNoteRightGesture} from "../../gestures/useDragNoteEdgeGesture"
+import {Layout} from "../../../../Constants"
+import {Selection as FlatSelection} from "../../entities/Selection"
+''','''c=>{
+ c.translate(0,-scrollTop)
+ const h=Layout.keyHeight*flatKeys.scaleY
+ for(let k=0;k<128;k++){
+ const y=flatKeys.transform.getY(k)
+ c.fillStyle=[1,3,6,8,10].includes(k%12)?"rgba(0,0,0,.15)":"rgba(128,128,128,.04)"
+ c.fillRect(scrollLeft,y,width,h)
+ c.fillStyle=theme.editorSecondaryGridColor;c.fillRect(scrollLeft,y,width,1)
+ }
+ for(const n of flatNotes){
+ c.fillStyle=n.isSelected?"#ffad47":theme.themeColor
+ c.globalAlpha=.48+.52*n.velocity/127
+ c.fillRect(n.x,n.y,Math.max(1,n.width-1),Math.max(1,n.height-1))
+ c.globalAlpha=1
+ if(n.width>25&&n.height>=12){c.fillStyle="#fff";c.fillText(["C","C#","D","D#","E","F","F#","G","G#","A","A#","B"][n.noteNumber%12]+(Math.floor(n.noteNumber/12)-1),n.x+3,n.y+n.height*.72)}
+ }
+ if(flatSelection){const r=FlatSelection.getBounds(flatSelection,flatTransform);if(r)c.strokeRect(r.x,r.y,r.width,r.height)}
+}''','''
+  const flatNotes=useNotes(),flatKeys=useKeyScroll()
+  const {removeNote}=usePianoRollEditor()
+  const flatMove=useDragNoteCenterGesture(),flatLeft=useDragNoteLeftGesture(),flatRight=useDragNoteRightGesture()
+  const {selection:flatSelection}=usePianoRoll()
+  const {transform:flatTransform}=useNoteCoordTransform()
+''',('onPointerDown={pointerDownHandler}', '''onPointerDown={ev=>{
+ const x=ev.nativeEvent.offsetX+scrollLeft,y=ev.nativeEvent.offsetY+scrollTop
+ const n=flatNotes.find(v=>x>=v.x&&x<v.x+v.width&&y>=v.y&&y<v.y+v.height)
+ if(!n||mouseMode!=="pencil"||ev.button===1)return pointerDownHandler(ev)
+ if(ev.button===2){removeNote(n.id);return}
+ const edge=Math.min(5,n.width/4)
+ const drag=x<n.x+edge?flatLeft:x>n.x+n.width-edge?flatRight:flatMove
+ drag(ev.nativeEvent,n)
+ }}'''))
+adapt('VelocityControlCanvas','import {useVelocityItems} from "../../hooks/useVelocityItems"','''c=>{for(const n of flatItems){c.fillRect(flatTicks.getX(n.tick),velocityTransform.getY(n.velocity),5,velocityTransform.getHeight(n.velocity))}}''','  const flatItems=useVelocityItems(),{transform:flatTicks}=useTickScroll()')
+adapt('ArrangeViewCanvas','import {useArrangeNotes} from "../../hooks/useArrangeNotes"','c=>{for(const t of flatTracks)for(const r of t.rects)c.fillRect(r.x,r.y-scrollTop,Math.max(1,r.width),Math.max(1,r.height))}','  const flatTracks=useArrangeNotes()')
+adapt('TempoGraphCanvas','''import {transformEvents as flatEvents} from "../../helpers/transformEvents"
+import {useTempoItems as useFlatTempoItems} from "../../hooks/useTempoItems"
+import {useTempoTransform as useFlatTempoTransform} from "../../hooks/useTempoTransform"''','c=>graph(c,flatPoints.map(p=>p.bounds),flatEnd)','''  const {contentWidth:flatEnd}=useTickScroll()
+  const flatPoints=flatEvents(useFlatTempoItems(),useFlatTempoTransform().transform,flatEnd)''')
+adapt('LineGraphCanvas','','c=>graph(c,items,width+scrollLeft)')
+adapt('LyricsControl','','')
+
+PY
 RUN npm install -g pnpm@10.34.5 && pnpm install --frozen-lockfile && pnpm build
 RUN test -s /app/dist/audio-test.html && test -s /app/dist/soundfonts/A320U.sf2 && test -s /app/dist/soundfonts/A320U_drums.sf2
 RUN printf '%s\n' '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=/edit.html"><title>Signal</title></head><body><a href="/edit.html">Ouvrir le studio Signal</a></body></html>' > /app/dist/index.html
