@@ -3,5 +3,6 @@ RUN apt-get update && apt-get install -y git python3 && rm -rf /var/lib/apt/list
 RUN git clone --depth 1 --recurse-submodules https://github.com/ryohey/signal.git /app
 WORKDIR /app
 RUN npm install -g pnpm@10.34.5 && pnpm install --frozen-lockfile && pnpm build
+RUN printf '%s\n' '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=/edit.html"><title>Signal</title></head><body><a href="/edit.html">Ouvrir le studio Signal</a></body></html>' > /app/dist/index.html
 EXPOSE 3000
 CMD ["python3","-m","http.server","3000","--bind","0.0.0.0","--directory","/app/dist"]
