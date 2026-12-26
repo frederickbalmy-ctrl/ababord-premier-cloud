@@ -2,7 +2,9 @@ FROM node:24-bookworm
 RUN apt-get update && apt-get install -y git python3 && rm -rf /var/lib/apt/lists/*
 RUN git clone --depth 1 --recurse-submodules https://github.com/ryohey/signal.git /app
 WORKDIR /app
+RUN mkdir -p app/public/soundfonts && cp electron/assets/soundfonts/A320U*.sf2 app/public/soundfonts/ && cp electron/assets/soundfonts/A320U-license.txt app/public/soundfonts/ && sed -i 's|https://cdn.jsdelivr.net/gh/ryohey/signal@4569a31/public/A320U.sf2|/soundfonts/A320U.sf2|g' packages/core/src/repositories/SoundFontRepository.ts && sed -i 's|https://cdn.jsdelivr.net/gh/ryohey/signal@6959f35/public/A320U_drums.sf2|/soundfonts/A320U_drums.sf2|g' app/src/services/initServices.ts
 RUN npm install -g pnpm@10.34.5 && pnpm install --frozen-lockfile && pnpm build
+RUN test -s /app/dist/soundfonts/A320U.sf2 && test -s /app/dist/soundfonts/A320U_drums.sf2
 RUN printf '%s\n' '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=/edit.html"><title>Signal</title></head><body><a href="/edit.html">Ouvrir le studio Signal</a></body></html>' > /app/dist/index.html
 EXPOSE 3000
 CMD ["python3","-m","http.server","3000","--bind","0.0.0.0","--directory","/app/dist"]
