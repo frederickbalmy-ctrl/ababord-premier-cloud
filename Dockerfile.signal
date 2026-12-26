@@ -1,10 +1,88 @@
+# syntax=docker/dockerfile:1
 FROM node:24-bookworm
 RUN apt-get update && apt-get install -y git python3 && rm -rf /var/lib/apt/lists/*
 RUN git clone --depth 1 --recurse-submodules https://github.com/ryohey/signal.git /app
 WORKDIR /app
 RUN mkdir -p app/public/soundfonts && cp electron/assets/soundfonts/A320U*.sf2 app/public/soundfonts/ && cp electron/assets/soundfonts/A320U-license.txt app/public/soundfonts/ && sed -i 's|https://cdn.jsdelivr.net/gh/ryohey/signal@4569a31/public/A320U.sf2|/soundfonts/A320U.sf2|g' packages/core/src/repositories/SoundFontRepository.ts && sed -i 's|https://cdn.jsdelivr.net/gh/ryohey/signal@6959f35/public/A320U_drums.sf2|/soundfonts/A320U_drums.sf2|g' app/src/services/initServices.ts
+RUN <<'SETUP'
+set -eu
+cat > app/audio-test.html <<'HTML'
+<!doctype html><html lang="fr"><meta charset="utf-8"><title>À Bâbord Premier — Test audio</title><body style="font:18px system-ui;max-width:740px;margin:40px auto;padding:16px"><h1>Test des moteurs audio</h1><p>Une note de piano, sans modifier le studio ni les projets.</p><button id="worker">Tester WorkerSynthesizer</button> <button id="worklet">Tester WorkletSynthesizer</button><pre id="result" style="white-space:pre-wrap" aria-live="polite">Prêt.</pre><p><a href="/edit.html">Retour au studio Signal</a></p><script type="module" src="../packages/player/src/audio-test.js"></script></body></html>
+HTML
+cat > packages/player/src/audio-test-worker.js <<'JS'
+import { WorkerSynthesizerCore } from "spessasynth_lib";
+let core;
+self.onmessage = ({data, ports}) => {
+  if (ports[0]) core = new WorkerSynthesizerCore(data, ports[0], self.postMessage.bind(self));
+  else if (core) void core.handleMessage(data);
+};
+JS
+cat > packages/player/src/audio-test.js <<'JS'
+import { WorkerSynthesizer, WorkletSynthesizer } from "spessasynth_lib";
+const result = document.querySelector("#result");
+const buttons = [...document.querySelectorAll("button")];
+const log = (message) => { result.textContent += "\n" + message; };
+const timeout = (p, label) => Promise.race([p, new Promise((_, reject) => setTimeout(() => reject(new Error(label + " : délai dépassé")), 15000))]);
+async function test(mode) {
+  let context, worker, synth;
+  buttons.forEach(b => b.disabled = true);
+  result.textContent = mode;
+  try {
+    context = new AudioContext();
+    await timeout(context.resume(), "Activation audio");
+    log("AudioContext : " + context.state);
+    if (mode === "WorkerSynthesizer") {
+      await timeout(WorkerSynthesizer.registerPlaybackWorklet(context), "AudioWorklet");
+      worker = new Worker(new URL("./audio-test-worker.js", import.meta.url), {type:"module"});
+      worker.onerror = e => log("Erreur du Worker : " + e.message);
+      synth = new WorkerSynthesizer(context, worker.postMessage.bind(worker));
+      worker.onmessage = e => synth.handleWorkerMessage(e.data);
+    } else {
+      await timeout(context.audioWorklet.addModule(new URL("spessasynth_lib/dist/spessasynth_processor.min.js", import.meta.url)), "AudioWorklet");
+      synth = new WorkletSynthesizer(context);
+    }
+    log("Moteur créé.");
+    const response = await timeout(fetch("/soundfonts/A320U.sf2"), "Chargement SF2");
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    const bank = await timeout(response.arrayBuffer(), "Lecture SF2");
+    log("Banque locale : " + bank.byteLength + " octets.");
+    await timeout(synth.soundBankManager.addSoundBank(bank, "main"), "Initialisation banque");
+    await timeout(synth.isReady, "Moteur prêt");
+    log("Moteur prêt.");
+    const analyser = context.createAnalyser();
+    analyser.fftSize = 2048;
+    const gain = context.createGain();
+    gain.gain.value = 0.18;
+    synth.connect(analyser);
+    analyser.connect(gain);
+    gain.connect(context.destination);
+    synth.programChange(0, 0);
+    synth.noteOn(0, 60, 85);
+    const data = new Float32Array(analyser.fftSize);
+    let peak = 0;
+    for (let i=0; i<35; i++) {
+      await new Promise(resolve => setTimeout(resolve, 40));
+      analyser.getFloatTimeDomainData(data);
+      for (const sample of data) peak = Math.max(peak, Math.abs(sample));
+    }
+    synth.noteOff(0, 60);
+    log("Crête audio mesurée : " + peak.toFixed(5));
+    log(peak > 0.0001 ? "SUCCÈS : signal audio non nul." : "ÉCHEC : aucun signal audio mesuré.");
+  } catch(e) { log("ÉCHEC : " + e.message); }
+  finally {
+    try { synth?.destroy?.(); } catch {}
+    worker?.terminate();
+    if (context && context.state !== "closed") await context.close();
+    buttons.forEach(b => b.disabled = false);
+  }
+}
+document.querySelector("#worker").onclick = () => test("WorkerSynthesizer");
+document.querySelector("#worklet").onclick = () => test("WorkletSynthesizer");
+JS
+sed -i '/main: path.resolve(import.meta.dirname, "edit.html"),/a\          audioTest: path.resolve(import.meta.dirname, "audio-test.html"),' app/vite.config.mts
+SETUP
 RUN npm install -g pnpm@10.34.5 && pnpm install --frozen-lockfile && pnpm build
-RUN test -s /app/dist/soundfonts/A320U.sf2 && test -s /app/dist/soundfonts/A320U_drums.sf2
+RUN test -s /app/dist/audio-test.html && test -s /app/dist/soundfonts/A320U.sf2 && test -s /app/dist/soundfonts/A320U_drums.sf2
 RUN printf '%s\n' '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=/edit.html"><title>Signal</title></head><body><a href="/edit.html">Ouvrir le studio Signal</a></body></html>' > /app/dist/index.html
 EXPOSE 3000
 CMD ["python3","-m","http.server","3000","--bind","0.0.0.0","--directory","/app/dist"]
