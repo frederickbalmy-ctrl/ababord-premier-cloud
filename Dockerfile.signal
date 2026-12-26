@@ -85,6 +85,10 @@ RUN python3 - <<'PY'
 from pathlib import Path
 import re
 root=Path('app/src')
+page=Path('app/edit.html')
+page.write_text(page.read_text().replace('<head>',"""<head><script>
+if(location.search.includes('diagnostic=1')) window.addEventListener('error', e => console.error(String(e.error?.stack || e.message)))
+</script>"""))
 def change(path,a,b):
  p=root/path
  s=p.read_text()
@@ -163,9 +167,9 @@ import {Layout} from "../../../../Constants"
 import {Selection as FlatSelection} from "../../entities/Selection"
 ''','''c=>{
  c.translate(0,-scrollTop)
- const h=Layout.keyHeight*flatKeys.scaleY
+ const h=Layout.keyHeight*flatScale
  for(let k=0;k<128;k++){
- const y=flatKeys.transform.getY(k)
+ const y=flatKeyTransform.getY(k)
  c.fillStyle=[1,3,6,8,10].includes(k%12)?"rgba(0,0,0,.15)":"rgba(128,128,128,.04)"
  c.fillRect(scrollLeft,y,width,h)
  c.fillStyle=theme.editorSecondaryGridColor;c.fillRect(scrollLeft,y,width,1)
@@ -179,7 +183,7 @@ import {Selection as FlatSelection} from "../../entities/Selection"
  }
  if(flatSelection){const r=FlatSelection.getBounds(flatSelection,flatTransform);if(r)c.strokeRect(r.x,r.y,r.width,r.height)}
 }''','''
-  const flatNotes=useNotes(),flatKeys=useKeyScroll()
+  const flatNotes=useNotes(),{scaleY:flatScale,transform:flatKeyTransform}=useKeyScroll()
   const {removeNote}=usePianoRollEditor()
   const flatMove=useDragNoteCenterGesture(),flatLeft=useDragNoteLeftGesture(),flatRight=useDragNoteRightGesture()
   const {selection:flatSelection}=usePianoRoll()
