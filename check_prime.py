@@ -7,6 +7,7 @@ async def run():
     with tempfile.TemporaryDirectory() as tmp:
         os.environ.update(PRIME_DATA=tmp, PRIME_PROJECTS_JSON='[["test","Test"]]',
                           PRIME_DRIVE_EMAIL="test@example.invalid", PRIME_DRIVE_FOLDER="root")
+        os.environ.pop("PRIME_ARCHIVES_APPROVED_SHA256", None)
         import app
         src=Path(tmp)/"source.mp4"
         subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=s=160x90:r=15",
