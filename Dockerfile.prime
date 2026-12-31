@@ -1,11 +1,13 @@
 FROM python:3.11-slim-bookworm
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg libfluidsynth3 fluid-soundfont-gm ca-certificates && rm -rf /var/lib/apt/lists/*
+COPY --from=denoland/deno:bin-2.9.10 /deno /usr/local/bin/deno
 WORKDIR /app
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt yt-dlp
+RUN pip install --no-cache-dir -r requirements.txt 'yt-dlp[default]==2026.12.12' && pip check
+RUN deno --version && yt-dlp --version && python -c "from importlib.metadata import version;print(version('yt-dlp-ejs'))"
 COPY Prime Prime
-COPY app.py index.html check_prime.py ./
-RUN python check_prime.py
+COPY app.py index.html check_prime.py check_archives.py ./
+RUN python check_prime.py && python check_archives.py
 ENV PRIME_DATA=/data PYTHONUNBUFFERED=1
 EXPOSE 8080
 CMD ["sh","-c","exec uvicorn app:app --host 0.0.0.0 --port ${PORT:-8080} --workers 1 --no-access-log"]
