@@ -83,7 +83,7 @@ def _encoder(cmd, duree, progression):
                 p.kill()
 
 
-def rendre(tache, sources, sortie, progression=None):
+def rendre(tache, sources, sortie, progression=None, *, _aac=False):
     """Exporte vers un nouveau fichier. Les références désignent uniquement des clés de sources.
 
     Les temps sont exprimés en secondes. Les pistes musique et narration démarrent
@@ -126,6 +126,7 @@ def rendre(tache, sources, sortie, progression=None):
            "-filter_complex_threads", "2"]
     graphe = []
     pistes = []
+    video_steps = []
     duree = 0.0
     son_present = False
     stereo = "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"
@@ -147,6 +148,7 @@ def rendre(tache, sources, sortie, progression=None):
         duree += secondes
         cmd += [*_OPTIONS, "-threads", "2", "-ss", f"{debut:.8f}", "-t", d, "-i", chemin]
         if video:
+            video_start = len(graphe)
             largeur, hauteur, cadence = _cadre(image)
             if i == 0:
                 fps = cadence
@@ -174,6 +176,8 @@ def rendre(tache, sources, sortie, progression=None):
                 filtre += f"scale={w}:{h},"
             filtre += ("setsar=1,format=yuv420p,"
                        f"fps={fps},tpad=stop_mode=clone:stop_duration={d},trim=duration={d}[v{i}]")
+            video_steps.extend(graphe[video_start:])
+            video_steps.append(filtre)
             graphe.append(filtre)
             pistes.append(f"[v{i}]")
         son_present |= son
@@ -185,6 +189,7 @@ def rendre(tache, sources, sortie, progression=None):
     graphe.append("".join(pistes) + f"concat=n={len(plans)}:v={int(video)}:a=1{image_finale}[direct]")
     graphe.append(f"[direct]volume={gains['original']}[original]")
     mix = ["[original]"]
+    segment_cmd = cmd.copy()
     prises=tache.get("voix",[])
     if not isinstance(prises,list) or len(prises)>32:
         raise ValueError("Format de la liste de voix incorrect, 32 prises maximum.")
@@ -243,17 +248,34 @@ def rendre(tache, sources, sortie, progression=None):
         raise ValueError("Aucune piste sonore à exporter en MP3.")
     graphe.append("".join(mix) + f"amix=inputs={len(mix)}:duration=first:normalize=0,"
                   "alimiter=limit=0.97:level=0:latency=1[son]")
+    # Encode the soundtrack independently so video backpressure cannot truncate a voice.
     cmd += ["-filter_complex", ";".join(graphe), "-map_metadata", "-1", "-map_chapters", "-1"]
     if video:
         cmd += ["-map", image_finale, "-c:v", "libx264", "-threads:v", "4", "-preset", "veryfast",
                 "-crf", "18", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-c:a", "aac", "-b:a", "192k"]
+    elif _aac:
+        fmt="ipod"
+        cmd += ["-vn","-c:a","aac","-b:a","192k"]
     else:
         cmd += ["-vn", "-c:a", "libmp3lame", "-q:a", "2"]
     cmd += ["-map", "[son]", "-ar", "48000", "-ac", "2", "-t", f"{duree:.8f}",
             "-progress", "pipe:1", "-f", fmt]
     with tempfile.TemporaryDirectory(prefix=".prime-", dir=sortie.parent) as dossier:
         fichier = Path(dossier) / ("export." + fmt)
-        _encoder(cmd + [str(fichier)], duree, progression)
+        if video and (prises or "musique" in tache):
+            audio_file = Path(dossier) / "mix.m4a"
+            audio_task = dict(tache,format="mp3")
+            audio_task.pop("cadre",None)
+            rendre(audio_task,sources,audio_file,lambda n: progression(n//4) if progression else None, _aac=True)
+            steps = video_steps
+            steps.append("".join(pistes[::2])+f"concat=n={len(plans)}:v=1:a=0[image]")
+            cmd = segment_cmd + [*_OPTIONS,"-i",str(audio_file),"-filter_complex",";".join(steps),
+                    "-map_metadata","-1","-map_chapters","-1","-map","[image]","-map",f"{len(plans)}:a:0",
+                    "-c:v","libx264","-threads:v","4","-preset","veryfast","-crf","18","-pix_fmt","yuv420p",
+                    "-movflags","+faststart","-c:a","copy","-t",f"{duree:.8f}","-progress","pipe:1","-f","mp4"]
+            _encoder(cmd+[str(fichier)],duree,lambda n: progression(25+n*3//4) if progression else None)
+        else:
+            _encoder(cmd + [str(fichier)], duree, progression)
         v, a, temps = _sonder(fichier)
         if (video and not v) or not a or abs(temps - duree) > max(0.15, len(plans) * 0.05):
             raise RuntimeError("Échec du contrôle des pistes ou de la durée du rendu.")

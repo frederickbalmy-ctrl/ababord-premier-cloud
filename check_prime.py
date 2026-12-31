@@ -12,7 +12,7 @@ async def run():
         subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=s=160x90:r=15",
                         "-f","lavfi","-i","sine=frequency=440","-t","1","-c:v","libx264","-c:a","aac",str(src)],check=True)
         media=app.add_media("test",src,"source.mp4","source")
-        job=app.enqueue("test","montage",{"task":{"source":media,"format":"mp4"}})["id"]
+        job=app.enqueue("test","montage",{"task":{"segments":[{"source":media,"fin":0.5},{"source":media,"fin":0.5}],"format":"mp4","voix":[{"source":media,"a":0.1}]}})["id"]
         app.status(job,"en cours",10)
         transfer=app.enqueue("test","drive",{"media":media})["id"]
         app.status(transfer,"en cours",1)
