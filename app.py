@@ -73,12 +73,44 @@ def drive_verify(token):
     info=drive_json("https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)",token)
     if info.get("user",{}).get("emailAddress","").lower()!=EXPECTED_EMAIL.lower(): raise ValueError("Le compte Drive autorisé n’est pas le compte 68.")
     folder=drive_json("https://www.googleapis.com/drive/v3/files/"+urllib.parse.quote(DRIVE_FOLDER,safe="")+"?fields=id,name,mimeType,trashed,ownedByMe,shared",token)
-    if folder.get("mimeType")!="application/vnd.google-apps.folder" or folder.get("trashed") or not folder.get("ownedByMe") or folder.get("shared"): raise ValueError("Dossier Drive privé non vérifié.")
+    if folder.get("mimeType")!="application/vnd.google-apps.folder" or folder.get("trashed") or not folder.get("ownedByMe") or folder.get("shared") is not False or folder.get("id")!=DRIVE_FOLDER: raise ValueError("Dossier Drive privé non vérifié.")
     return folder
+def drive_destination(token):
+    folder=drive_verify(token)
+    if folder["name"]=="Résultats":
+        return DRIVE_FOLDER
+    if folder["name"]!="À Bâbord Prime":
+        raise ValueError("Dossier Prime attendu.")
+    matches=drive_children(token,DRIVE_FOLDER,"Résultats")
+    if len(matches)!=1 or matches[0].get("mimeType")!="application/vnd.google-apps.folder":
+        raise ValueError("Dossier Résultats absent ou ambigu.")
+    return matches[0]["id"]
+
+def drive_children(token,parent,name):
+    if not re.fullmatch(r"[a-zA-Z0-9_-]+",parent):
+        raise ValueError("Identifiant de dossier incorrect.")
+    escaped=name.replace(chr(92),chr(92)*2).replace("'",chr(92)+"'")
+    query=urllib.parse.urlencode({"q":f"'{parent}' in parents and name = '{escaped}' and trashed = false",
+        "fields":"nextPageToken,files(id,mimeType,parents,ownedByMe,shared,sha256Checksum,size)"})
+    page=drive_json("https://www.googleapis.com/drive/v3/files?"+query,token)
+    if page.get("nextPageToken"): raise ValueError("Plusieurs résultats Drive.")
+    for item in page["files"]:
+        if item.get("parents")!=[parent] or item.get("ownedByMe") is not True or item.get("shared") is not False:
+            raise ValueError("Destination Drive privée non confirmée.")
+    return page["files"]
+
 def drive_upload(path,name):
-    token=get_token(); drive_verify(token)
-    # Resumable upload: stream the local file without putting tokens in URLs or logs.
-    meta=json.dumps({"name":name,"parents":[DRIVE_FOLDER]}).encode()
+    token=get_token()
+    parent=drive_destination(token)
+    with path.open("rb") as stream:
+        digest=hashlib.file_digest(stream,"sha256").hexdigest()
+    def verified(item):
+        return item.get("sha256Checksum")==digest and item.get("size")==str(path.stat().st_size)
+    existing=drive_children(token,parent,name)
+    if existing:
+        if len(existing)==1 and verified(existing[0]): return existing[0]
+        raise ValueError("Ce nom existe déjà sur Drive avec un contenu différent ou non vérifié.")
+    meta=json.dumps({"name":name,"parents":[parent]}).encode()
     req=urllib.request.Request("https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name",data=meta,headers={"Authorization":"Bearer "+token,"Content-Type":"application/json","X-Upload-Content-Length":str(path.stat().st_size),"X-Upload-Content-Type":"application/octet-stream"},method="POST")
     with urllib.request.urlopen(req,timeout=30) as r: url=r.headers["Location"]
     u=urllib.parse.urlsplit(url)
@@ -86,6 +118,9 @@ def drive_upload(path,name):
     with path.open("rb") as f:
         req=urllib.request.Request(url,data=f,method="PUT",headers={"Authorization":"Bearer "+token,"Content-Length":str(path.stat().st_size),"Content-Type":"application/octet-stream"})
         with urllib.request.urlopen(req,timeout=300) as r: result=json.load(r)
+    copies=drive_children(token,parent,name)
+    if len(copies)!=1 or copies[0]["id"]!=result["id"] or not verified(copies[0]):
+        raise ValueError("Envoi effectué, copie Drive à vérifier avant toute relance.")
     return result
 def worker(stop):
     while not stop.is_set():
@@ -141,7 +176,10 @@ def worker(stop):
                     if rec.get("code")!=0: raise ValueError("Moteur vocal ou référence indisponible.")
                     for f in (RESULT/id).glob("*.mp3"): add_media(p,f,f.name,"résultat")
                 elif k=="drive":
-                    m,path=media_path(a["media"]); drive_upload(path,m["name"])
+                    m,path=media_path(a["media"])
+                    if m["project"]!=p or m["kind"]!="résultat" or path.suffix.lower()!=".mp4":
+                        raise ValueError("Seuls les montages MP4 sont livrables.")
+                    drive_upload(path,m["name"])
                 else: raise ValueError("Type de tâche inconnu.")
                 status(id,"terminé",100)
             except Exception as exc:
@@ -151,6 +189,18 @@ def worker(stop):
         except Exception: stop.wait(1)
 @asynccontextmanager
 async def lifespan(app):
+    # Retry a local render once after a process interruption. Never repeat a delivery.
+    with con() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS recovered(id TEXT PRIMARY KEY)")
+        for row in c.execute("SELECT id,params FROM jobs WHERE state='en cours' AND kind='montage'").fetchall():
+            jid=row["id"]
+            fmt=json.loads(row["params"]).get("task",{}).get("format","mp4")
+            if fmt not in ("mp4","mp3"): continue
+            path=RESULT/(jid+"."+fmt)
+            if path.is_file() and c.execute("SELECT 1 FROM media WHERE path=?",(str(path),)).fetchone():
+                c.execute("UPDATE jobs SET state='terminé',progress=100,error=NULL WHERE id=?",(jid,))
+            elif not path.exists() and c.execute("INSERT OR IGNORE INTO recovered VALUES(?)",(jid,)).rowcount:
+                c.execute("UPDATE jobs SET state='en attente',progress=0,error=NULL WHERE id=?",(jid,))
     execute("UPDATE jobs SET state='interrompu',error='Redémarrage du service : relancer la tâche.' WHERE state='en cours'")
     stop=threading.Event(); thread=threading.Thread(target=worker,args=(stop,),daemon=True); thread.start()
     yield
@@ -249,6 +299,7 @@ async def launch(p:str,req:Request):
     if k=="drive":
         m,_=media_path(a.get("media"))
         if m["project"]!=p: raise HTTPException(400,"Média hors projet")
+        if m["kind"]!="résultat" or not m["name"].lower().endswith(".mp4"): raise HTTPException(409,"Seuls les montages MP4 sont livrables.")
         if not TOKEN_FILE.exists(): raise HTTPException(409,"Drive non autorisé")
     if k=="synthese":
         engine=a.get("moteur")
@@ -263,6 +314,14 @@ def retry(id:str):
     job=rows("SELECT * FROM jobs WHERE id=?",(id,))
     if not job or job[0]["state"] not in ("échec","interrompu"): raise HTTPException(409,"Tâche non relançable")
     j=job[0]; return enqueue(j["project"],j["kind"],json.loads(j["params"]))
+@app.get("/api/drive/check")
+def check_drive():
+    if not capabilities()["drive_configured"]:
+        raise HTTPException(409,"Configuration OAuth Google incomplète sur Railway.")
+    try: drive_destination(get_token())
+    except Exception: raise HTTPException(409,"Vérifie le compte, l’autorisation Google et le dossier privé Résultats.")
+    return {"ok":True}
+
 @app.get("/api/drive/start")
 def drive_start():
     if not capabilities()["drive_configured"]: raise HTTPException(409,"Identifiants OAuth Google à configurer dans Railway")
@@ -274,7 +333,7 @@ def drive_callback(req:Request,code:str="",state:str=""):
     if not state or not hmac.compare_digest(state,req.cookies.get("prime_oauth_state","")): raise HTTPException(400,"Autorisation invalide")
     try:
         token=oauth_token({"grant_type":"authorization_code","code":code,"redirect_uri":os.environ["PRIME_PUBLIC_URL"].rstrip("/")+"/api/drive/callback"})
-        drive_verify(token["access_token"])
+        drive_destination(token["access_token"])
         if not token.get("refresh_token"): raise ValueError("Autorisation persistante absente")
         token["expires"]=time.time()+token.get("expires_in",3600); write_token(token)
     except Exception: raise HTTPException(400,"Autorisation Drive non validée (compte ou dossier privé).")

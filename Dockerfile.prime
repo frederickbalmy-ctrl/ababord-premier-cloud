@@ -4,7 +4,8 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt yt-dlp
 COPY Prime Prime
-COPY app.py index.html ./
+COPY app.py index.html check_prime.py ./
+RUN python check_prime.py
 ENV PRIME_DATA=/data PYTHONUNBUFFERED=1
 EXPOSE 8080
 CMD ["sh","-c","exec uvicorn app:app --host 0.0.0.0 --port ${PORT:-8080} --workers 1 --no-access-log"]
