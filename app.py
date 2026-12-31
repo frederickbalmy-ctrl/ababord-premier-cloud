@@ -9,7 +9,7 @@ import base64
 
 BASE=Path(__file__).parent
 sys.path.insert(0,str(BASE/"Prime"))
-import montage, lots, telechargements, instruments, narration
+import montage, lots, telechargements, instruments, narration, archives
 DATA=Path(os.environ.get("PRIME_DATA",BASE/"data")).resolve()
 MEDIA=DATA/"medias"; RESULT=DATA/"resultats"; DEMANDES=DATA/"demandes"
 DB=DATA/"prime.sqlite"
@@ -153,6 +153,14 @@ def worker(stop):
                     receipt=telechargements.telecharger([{"id":id,"url":a["url"],"extension":ext}],MEDIA)[0]
                     if receipt["statut"]!="terminé": raise ValueError(receipt.get("erreur","Transfert impossible"))
                     add_media(p,path,a.get("name","Téléchargement")+"."+ext,"source")
+                elif k=="plateforme" and a.get("archive") is True:
+                    dest=MEDIA/(id+".mp4")
+                    metrics=archives.transfer(a,dest,montage._sonder)
+                    try:
+                        add_media(p,dest,a["name"]+".mp4","source")
+                    except Exception:
+                        dest.unlink(missing_ok=True)
+                        raise
                 elif k=="plateforme":
                     u=urllib.parse.urlsplit(a["url"]); host=u.hostname
                     if u.scheme!="https" or u.username or u.password or u.port not in (443,None) or host not in ("youtube.com","www.youtube.com","m.youtube.com","youtu.be","www.dailymotion.com","dailymotion.com","dai.ly"): raise ValueError("Lien de plateforme non admis.")
@@ -182,10 +190,17 @@ def worker(stop):
                     drive_upload(path,m["name"])
                 else: raise ValueError("Type de tâche inconnu.")
                 status(id,"terminé",100)
+                if k=="plateforme" and a.get("archive") is True:
+                    print("PrimeBatch verified", a.get("number"), "bytes", metrics[0], "seconds", metrics[1], flush=True)
             except Exception as exc:
                 # Avoid recording secrets or signed links in error text.
                 msg=str(exc) if isinstance(exc,ValueError) else "Échec technique : "+type(exc).__name__
                 status(id,"échec",0,msg[:170] if "http" not in msg.lower() else "Transfert impossible.")
+                if k=="plateforme" and a.get("archive") is True:
+                    # Emit just the index and a fixed diagnostic category, never links or titles.
+                    known=("Accès","Fichier","Vidéo","Téléchargement","Espace","Réseau","Délai","La plateforme","yt-dlp")
+                    reason=next((x for x in known if msg.startswith(x)),type(exc).__name__)
+                    print("PrimeBatch failed", a.get("number"), reason, flush=True)
         except Exception: stop.wait(1)
 @asynccontextmanager
 async def lifespan(app):
@@ -202,6 +217,10 @@ async def lifespan(app):
             elif not path.exists() and c.execute("INSERT OR IGNORE INTO recovered VALUES(?)",(jid,)).rowcount:
                 c.execute("UPDATE jobs SET state='en attente',progress=0,error=NULL WHERE id=?",(jid,))
     execute("UPDATE jobs SET state='interrompu',error='Redémarrage du service : relancer la tâche.' WHERE state='en cours'")
+    try:
+        archives.start_confirmed(con)
+    except Exception as exc:
+        print("PrimeBatch configuration error", type(exc).__name__, flush=True)
     stop=threading.Event(); thread=threading.Thread(target=worker,args=(stop,),daemon=True); thread.start()
     yield
     stop.set()
@@ -235,7 +254,12 @@ def capabilities():
         cache=os.environ.get("PRIME_CACHE_"+engine.upper()) or os.environ.get("PRIME_CACHE_VOIX","")
         ref=Path(os.environ.get("PRIME_VOIX_FREDERICK","/nonexistent"))
         engines[engine]=bool(cache and (Path(cache)/".venv/bin/python").is_file() and ref.is_file() and narration.ORIGINAL)
-    return {"ffmpeg":bool(shutil.which("ffmpeg")),"yt_dlp":bool(shutil.which("yt-dlp")),
+    try:
+        approved=archives.approval()
+    except HTTPException:
+        approved=""
+    return {"archives_project":archives.project_id(approved), "archives_approved":bool(approved),
+            "ffmpeg":bool(shutil.which("ffmpeg")),"yt_dlp":bool(shutil.which("yt-dlp")),
             "midi":instruments.BANQUE.is_file(),"engines":engines,"drive":TOKEN_FILE.is_file(),
             "drive_configured":bool(os.environ.get("GOOGLE_CLIENT_ID") and os.environ.get("GOOGLE_CLIENT_SECRET") and os.environ.get("PRIME_PUBLIC_URL") and DRIVE_FOLDER and EXPECTED_EMAIL),
             "persistent":bool(os.environ.get("RAILWAY_VOLUME_MOUNT_PATH")),"free_mb":shutil.disk_usage(DATA).free//(1024**2)}
@@ -251,7 +275,38 @@ async def notes(p:str,req:Request):
     project_ok(p); x=await req.json(); execute("UPDATE projects SET notes=? WHERE id=?",(str(x.get("notes",""))[:30000],p)); return {"ok":True}
 @app.get("/api/projects/{p}")
 def detail(p:str):
-    project_ok(p); return {"project":rows("SELECT * FROM projects WHERE id=?",(p,))[0],"media":rows("SELECT id,name,kind,bytes FROM media WHERE project=? ORDER BY rowid DESC",(p,)),"jobs":rows("SELECT id,kind,state,progress,error,created FROM jobs WHERE project=? ORDER BY created DESC",(p,))}
+    project_ok(p)
+    jobs=rows("SELECT id,kind,state,progress,error,created,params FROM jobs WHERE project=? ORDER BY created DESC",(p,))
+    for job in jobs:
+        raw = job.pop("params")
+        if job["kind"] == "plateforme":
+            params=json.loads(raw)
+            if params.get("archive") is True:
+                job.update(label=params.get("name"), archive=archives.canonical(params["url"]))
+    return {"project":rows("SELECT * FROM projects WHERE id=?",(p,))[0],
+            "media":rows("SELECT id,name,kind,bytes FROM media WHERE project=? ORDER BY rowid DESC",(p,)),
+            "jobs":jobs}
+
+@app.get("/api/archives")
+def archive_list():
+    return archives.catalogue()
+
+@app.post("/api/projects/{p}/archives")
+async def archive_batch(p:str,req:Request):
+    project_ok(p)
+    if req.headers.get("content-type","").split(";")[0].strip().lower()!="application/json":
+        raise HTTPException(415,"Sélection JSON attendue.")
+    raw=bytearray()
+    async for chunk in req.stream():
+        if len(raw)+len(chunk)>65536:
+            raise HTTPException(413,"Sélection trop volumineuse.")
+        raw.extend(chunk)
+    try:
+        body=json.loads(raw)
+    except (ValueError,RecursionError):
+        raise HTTPException(400,"Sélection illisible.") from None
+    return archives.schedule(con,p,body)
+
 @app.get("/api/media/{id}")
 def download(id:str,attachment:bool=False):
     m,path=media_path(id); return FileResponse(path,filename=m["name"],content_disposition_type="attachment" if attachment else "inline")
@@ -291,6 +346,7 @@ async def upload_lot(p:str,file:UploadFile=File(...)):
 @app.post("/api/projects/{p}/jobs")
 async def launch(p:str,req:Request):
     project_ok(p); a=await req.json(); k=a.pop("kind",None)
+    a.pop("archive",None)
     if k not in ("montage","nettoyage","midi","direct","plateforme","synthese","drive"): raise HTTPException(400,"Tâche inconnue")
     if k in ("direct","plateforme"):
         if not a.get("authorized"): raise HTTPException(400,"Confirme les droits sur ce média (y compris la musique).")
@@ -313,7 +369,12 @@ async def launch(p:str,req:Request):
 def retry(id:str):
     job=rows("SELECT * FROM jobs WHERE id=?",(id,))
     if not job or job[0]["state"] not in ("échec","interrompu"): raise HTTPException(409,"Tâche non relançable")
-    j=job[0]; return enqueue(j["project"],j["kind"],json.loads(j["params"]))
+    j=job[0]; params=json.loads(j["params"])
+    if j["kind"]=="plateforme" and params.get("archive") is True:
+        # Retry an already approved video through the same duplicate check.
+        row={"group":params.get("group","Archives"),"name":params.get("title","Vidéo"),"url":params["url"]}
+        return archives.schedule(con,j["project"],{"authorized":params.get("authorized"),"items":[row]})
+    return enqueue(j["project"],j["kind"],params)
 @app.get("/api/drive/check")
 def check_drive():
     if not capabilities()["drive_configured"]:
