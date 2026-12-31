@@ -97,6 +97,45 @@ def start_confirmed(connect):
         return
     result = schedule(connect, project_id(key), {'authorized': True, 'items': items}, receipt=key)
     print('PrimeBatch ready', 'added', result['added'], 'skipped', result['skipped'], flush=True)
+    if not result['added'] and os.environ.get('PRIME_ARCHIVES_COMPACT_ONCE') == key:
+        restore_compact(connect, key, items)
+
+
+def restore_compact(connect, key, items):
+    """One explicit, receipt-bound pass for technical failures only."""
+    project = project_id(key)
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        marker = db.execute('INSERT OR IGNORE INTO archive_batches VALUES(?,?)', ('compact-'+key, time.time()))
+        if not marker.rowcount:
+            return
+        stored = [Path(p).stat().st_size for p, n in db.execute(
+            "SELECT path,bytes FROM media WHERE project=? AND kind='source'", (project,))
+            if Path(p).is_file() and Path(p).stat().st_size == n]
+        print('PrimeBatch stored', len(stored), 'bytes', sum(stored), flush=True)
+        seen = set()
+        retry = []
+        for jid, state, params, error in db.execute(
+                "SELECT id,state,params,error FROM jobs WHERE project=? AND kind='plateforme' ORDER BY created DESC",
+                (project,)):
+            a = json.loads(params)
+            url = a.get('url')
+            if a.get('extension') != 'mp4' or url in seen:
+                continue
+            seen.add(url)
+            if (state != 'échec' or a.get('authorized') is not True or a.get('archive') is not True
+                    or a.get('compact') or not (error or '').startswith(
+                    ('Fichier vide ou trop volumineux', 'Téléchargement impossible.', 'Vidéo trop volumineuse',
+                     'Réseau indisponible', 'Délai de téléchargement'))):
+                continue
+            if not any(item['url']==url for item in items):
+                continue
+            a['compact'] = True
+            retry.append((json.dumps(a, ensure_ascii=False), jid))
+        for payload, jid in reversed(retry):
+            db.execute("UPDATE jobs SET params=?,state='en attente',error=NULL,progress=0 WHERE id=? AND state='échec'",
+                       (payload, jid))
+        print('PrimeBatch compact', len(retry), flush=True)
 
 
 def schedule(connect, project, body, *, receipt=None):
@@ -182,13 +221,30 @@ def transfer(args, dest, probe):
                '--max-filesize',str(budget),'-o',str(path.with_suffix('.%(ext)s')),
                '-f','bv*[height<=720][ext=mp4]+ba[ext=m4a]/b[height<=720][ext=mp4]',
                '--merge-output-format','mp4','--',url]
+        if args.get('compact'):
+            # Ask for an entire smaller MP4. Preserve duration and a separate audio track if needed.
+            # Known stream sizes are preferred, with the hard final file ceiling still enforced.
+            video_max, audio_max = int(budget * .73), int(budget * .24)
+            v = 'bv[height>=240][height<=480][ext=mp4]'
+            a = 'ba[ext=m4a]'
+            muxed = 'b[height>=240][height<=480][ext=mp4]'
+            cmd[cmd.index('-f')+1] = '/'.join([
+                f'{v}[filesize<={video_max}]+{a}[filesize<={audio_max}]',
+                f'{muxed}[filesize<={budget}]',
+                f'{v}[filesize_approx<={video_max}]+{a}[filesize_approx<={audio_max}]',
+                f'{muxed}[filesize_approx<={budget}]',
+                f'{v}+{a}', muxed
+            ])
+            cmd[1:1] = ['--format-sort-force', '-S', '+size,res:480', '--print', 'after_move:%(duration)s']
         env = {k: os.environ[k] for k in ('PATH','LANG','LC_ALL','SSL_CERT_FILE','SSL_CERT_DIR') if k in os.environ}
         env.update(HOME=tmp, DENO_DIR=str(Path(tmp)/'deno'))
         try:
-            proc = subprocess.run(cmd, cwd=tmp, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            proc = subprocess.run(cmd, cwd=tmp, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, timeout=600)
         except subprocess.TimeoutExpired:
             raise ValueError('Délai de téléchargement dépassé.') from None
+        if not path.is_file() and proc.returncode == 0:
+            raise ValueError('Fichier vide ou trop volumineux pour la limite disponible.')
         if proc.returncode or not path.is_file():
             raise ValueError(failure(proc.stderr))
         size = path.stat().st_size
@@ -197,6 +253,12 @@ def transfer(args, dest, probe):
         video, audio, duration = probe(path)
         if not video or not audio or not duration:
             raise ValueError('Vidéo ou piste audio manquante.')
+        if args.get('compact'):
+            reported = proc.stdout.strip().splitlines()
+            if reported and re.fullmatch(rb'[0-9]+(?:[.][0-9]+)?', reported[-1]):
+                expected = float(reported[-1])
+                if expected > 0 and abs(expected-duration) > max(3, expected*.005):
+                    raise ValueError('Vidéo incomplète. Aucun extrait coupé ne sera ajouté.')
         if shutil.disk_usage(dest.parent).free < size + RESERVE:
             raise ValueError('Espace libre insuffisant. Les fichiers existants sont conservés.')
         with dest.open('xb') as dst:
