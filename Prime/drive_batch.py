@@ -8,6 +8,7 @@ acknowledging each upload. Keep unacknowledged files in a bounded temp spool.
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import tempfile
@@ -47,6 +48,22 @@ def approved():
             raise ValueError
         names.add(name.casefold())
         urls.add(url)
+    # An interrupted client may already have verified an upload in Drive.
+    # Accept only receipts bound to the exact approved manifest, never via
+    # a request parameter. No network or storage access is granted by a receipt.
+    recovered = data.get('recovered', {})
+    if not isinstance(recovered, dict) or not set(recovered).issubset({i['name'] for i in data['items']}):
+        raise ValueError
+    seen_files, seen_hashes = set(), set()
+    for entry in recovered.values():
+        if (not IDENT.fullmatch(entry['file']) or not DIGEST.fullmatch(entry['sha256'])
+                or entry['file'] in seen_files or entry['sha256'] in seen_hashes
+                or type(entry['bytes']) is not int or not 0 < entry['bytes'] <= 320*archives.MIB
+                or type(entry['seconds']) not in (float, int) or not math.isfinite(entry['seconds'])
+                or entry['seconds'] <= 0):
+            raise ValueError
+        seen_files.add(entry['file'])
+        seen_hashes.add(entry['sha256'])
     return data
 
 
@@ -89,6 +106,14 @@ class Batch:
             self.items = {n: dict(name=n, state='en attente') for n in self.urls}
             for name, url in self.urls.items():
                 if self.existing(db, name, url, conf['folder']):
+                    continue
+                receipt = conf.get('recovered', {}).get(name)
+                if receipt:
+                    saved = db.execute('INSERT OR IGNORE INTO drive_sources VALUES (?,?,?,?,?,?,?)',
+                        (ref(url), conf['folder'], name, receipt['file'], receipt['sha256'],
+                         receipt['bytes'], receipt['seconds']))
+                    if not saved.rowcount or not self.existing(db, name, url, conf['folder']):
+                        self.items[name].update(state='échec', error='Reçu incompatible. Vérifier Drive.')
                     continue
                 failed = db.execute('SELECT reason FROM drive_failures WHERE client=? AND ref=?',
                                     (conf['client'], ref(url))).fetchone()

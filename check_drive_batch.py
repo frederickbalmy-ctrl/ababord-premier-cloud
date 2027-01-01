@@ -22,7 +22,8 @@ def run():
         import drive_batch
         manifest = dict(folder='TestFolder0001', client=drive_batch.ref(key), until=int(time.time())+600,
                         items=[dict(name='Clip'+str(i),url='https://www.youtube.com/watch?v=TEST000000'+str(i))
-                               for i in range(3)])
+                               for i in range(4)],
+                        recovered={'Clip3':dict(file='DriveID0000003',sha256='f'*64,bytes=1000,seconds=1.5)})
         raw = json.dumps(manifest)
         os.environ.update(PRIME_DRIVE_BATCH=raw, PRIME_DRIVE_BATCH_APPROVED_SHA256='0'*64)
         assert not drive_batch.approved()
@@ -48,7 +49,10 @@ def run():
             assert client.get('/api/projects').status_code==401
             assert client.post(prefix+'/prepare',json={'name':'x'}).status_code==400
             assert client.post(prefix+'/prepare',json={'name':'Clip0'}, headers={'Origin':'https://example.invalid'}).status_code==401
-            assert client.get(prefix+'/state').json()['items'][1]['state']=='déjà dans Prime'
+            state=client.get(prefix+'/state').json()['items']
+            assert state[1]['state']=='déjà dans Prime'
+            assert state[3]['state']=='terminé' and state[3]['file']=='DriveID0000003'
+            assert client.post(prefix+'/prepare',json={'name':'Clip3'}).status_code==409
             assert client.post(prefix+'/prepare',json={'name':'Clip1'}).status_code==409
             def prepare(index):
                 assert client.post(prefix+'/prepare',json={'name':'Clip'+str(index)}).is_success
