@@ -15,6 +15,10 @@
 .archive-line small.ok,#archive-result{color:var(--accent)}
 .archive-line small.pending{color:var(--muted)}
 #archive-result{margin-top:12px;font-size:13px}
+.drive-board h2{margin:0}.drive-board summary,.prime-local>summary{cursor:pointer;font-weight:600;padding:10px 0}
+.drive-board .name small{display:block;color:#ffbfab}.drive-board progress{height:8px;margin:12px 0}
+.drive-board .item{font-size:14px}.drive-board a{overflow-wrap:anywhere}
+.prime-local>summary{margin:0 0 10px;color:var(--muted)}
 .job strong{overflow-wrap:anywhere;min-width:0}
 @media(max-width:1020px){.archive-grid{grid-template-columns:1fr}.archive-action{position:static}}
 @media(max-width:480px){.item{flex-wrap:wrap}.item span.name{min-width:100%}.picks{padding:14px}.grid{grid-template-columns:minmax(0,1fr)}}
@@ -32,7 +36,7 @@ function options(type,empty=false){return (empty?'<option value="">Aucune</optio
 function badge(ok,yes='Disponible',no='Non configuré'){return '<span class="status '+(ok?'good':'bad')+'">'+E(ok?yes:no)+'</span>'}
 function renderProjects(){$('#projects').innerHTML=projectList.map(p=>'<button class="project '+(p.id===current?'active':'')+'" data-project="'+p.id+'">'+E(p.name)+'</button>').join('');document.querySelectorAll('[data-project]').forEach(b=>b.onclick=async()=>{if(recorder&&recorder.state==='recording'){msg('Arrête d’abord l’enregistrement.',true);return}current=b.dataset.project;localStorage.setItem('primeProject',current);await refresh(true)})}
 function renderTabs(){$('#tabs').innerHTML=tabs.map(t=>'<button class="tab '+(t===tab?'on':'')+'" data-tab="'+t+'">'+t+'</button>').join('');document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{if(recorder&&recorder.state==='recording'){msg('Arrête d’abord l’enregistrement.',true);return}tab=b.dataset.tab;localStorage.setItem('primeTab',tab);history.replaceState(null,'',location.pathname+(tab==='Archives'?'#archives':''));renderTabs();renderPage()})}
-function renderJobs(){$('#jobs').innerHTML=detail.jobs.length?detail.jobs.map(j=>'<div class="job"><div class="row spread"><strong>'+E(j.label||j.kind)+'</strong><span class="status '+(j.state==='terminé'?'good':j.state==='échec'?'bad':'')+'">'+E(j.state)+'</span></div><progress max="100" value="'+j.progress+'"></progress>'+(j.error?'<small class="muted">'+E(j.error)+'</small>':'')+(['échec','interrompu'].includes(j.state)?'<button class="secondary" data-retry="'+j.id+'">Relancer</button>':'')+'</div>').join(''):'<p class="empty">Aucune tâche lancée.</p>';document.querySelectorAll('[data-retry]').forEach(b=>b.onclick=async()=>{try{await post('/api/jobs/'+b.dataset.retry+'/retry',{});await refresh(true)}catch(e){msg(e.message,true)}})}
+function renderJobs(){$('#jobs').innerHTML=detail.jobs.length?detail.jobs.map(j=>'<div class="job"><div class="row spread"><strong>'+E(j.label||j.kind)+'</strong><span class="status '+(j.state==='terminé'?'good':j.state==='échec'?'bad':'')+'">'+E(j.state)+'</span></div><progress max="100" value="'+j.progress+'"></progress>'+(j.error?'<small class="muted">'+E(j.error)+'</small>':'')+(['échec','interrompu'].includes(j.state)?'<button class="secondary" data-retry="'+j.id+'">'+(j.archive?'Relancer sur le disque Prime':'Relancer')+'</button>':'')+'</div>').join(''):'<p class="empty">Aucune tâche lancée.</p>';document.querySelectorAll('[data-retry]').forEach(b=>b.onclick=async()=>{try{await post('/api/jobs/'+b.dataset.retry+'/retry',{});await refresh(true)}catch(e){msg(e.message,true)}})}
 function library(){return '<div id="preview"></div>'+ (detail.media.length?detail.media.map(m=>'<div class="item"><span class="name">'+E(m.name)+'<br><small class="muted">'+E(m.kind)+' · '+(m.bytes/1048576).toFixed(1)+' Mio</small></span><button class="secondary" data-play="'+m.id+'">Lire</button><a class="action secondary" href="/api/media/'+m.id+'?attachment=true">Exporter</a>'+(caps.drive&&m.kind==='résultat'&&/\.mp4$/i.test(m.name)?'<button class="secondary" data-drive="'+m.id+'">Drive</button>':'')+'</div>').join(''):'<p class="empty">Aucun média pour ce projet.</p>')}
 async function upload(file,lot=false){if(!file)return;const f=new FormData();f.append('file',file);msg('Import en cours…');try{await api(base()+(lot?'/lot':'/upload'),{method:'POST',body:f});msg('Fichier reçu.');await refresh(true)}catch(e){msg(e.message,true)}}
 function bindLibrary(){document.querySelectorAll('[data-play]').forEach(b=>b.onclick=()=>{let m=detail.media.find(x=>x.id===b.dataset.play);let s='/api/media/'+m.id;$('#preview').innerHTML=/\.(mp4|mov|webm|mkv|avi|m4v)$/i.test(m.name)?'<video controls src="'+s+'"></video>':'<audio controls src="'+s+'"></audio>'});document.querySelectorAll('[data-drive]').forEach(b=>b.onclick=()=>job('drive',{media:b.dataset.drive}))}
@@ -43,18 +47,72 @@ if(tab==='Médias'){$('#page').innerHTML='<div class="grid"><section class="card
 if(tab==='Montage'){$('#page').innerHTML='<section class="card"><h2>Montage et mixage</h2><div id="plans" class="steps"></div><button class="secondary" id="addplan" style="margin-top:12px">+ Ajouter un plan</button><div class="grid"><div><label>Export</label><select id="format"><option>mp4</option><option>mp3</option></select><label>Cadre vidéo</label><select id="frame"><option value="source">Original</option><option value="horizontal">Horizontal 16:9</option><option value="vertical">Vertical 9:16</option></select></div><div><label>Narration</label><select id="narration">'+options(/\.(mp3|wav|m4a|aac|flac|ogg|webm|opus)$/i,true)+'</select><label>Musique originale ou autorisée</label><select id="music">'+options(/\.(mp3|wav|m4a|aac|flac|ogg|webm|opus)$/i,true)+'</select></div><div><label>Volume original</label><input id="voloriginal" type="number" min="0" max="2" step=".1" value="1"><label>Volume narration</label><input id="volvoice" type="number" min="0" max="2" step=".1" value="1"><label>Volume musique</label><input id="volmusic" type="number" min="0" max="2" step=".05" value=".25"></div></div><label>Nom du montage</label><input id="rendername" value="Montage"><button id="render" style="margin-top:14px">Lancer le rendu</button></section><section class="card"><h2>Lecture et résultats</h2>'+library()+'</section>';rowPlan();$('#addplan').onclick=rowPlan;$('#render').onclick=()=>{let segments=[...document.querySelectorAll('.step')].map(e=>{let p={source:e.querySelector('.src').value,debut:Number(e.querySelector('.start').value),zoom:Number(e.querySelector('.zoom').value)};if(e.querySelector('.end').value)p.fin=Number(e.querySelector('.end').value);return p});let task={format:$('#format').value,segments,volume_original:Number($('#voloriginal').value),volume_musique:Number($('#volmusic').value),volume_narration:Number($('#volvoice').value)};if(task.format==='mp4')task.cadre=$('#frame').value;if($('#music').value)task.musique=$('#music').value;if($('#narration').value)task.narration=$('#narration').value;job('montage',{task,name:$('#rendername').value})};bindLibrary()}
 if(tab==='Voix'){$('#page').innerHTML='<div class="grid"><section class="card"><h2>Enregistrer ma voix</h2><label>Microphone du navigateur</label><div class="row"><button id="record">Enregistrer</button><button id="stop" class="secondary" disabled>Arrêter et importer</button></div><p id="recstate" class="muted">Le micro reste éteint jusqu’à ton clic.</p><hr><h3>Nettoyer une prise</h3><select id="clean">'+options(/\.(mp3|wav|m4a|aac|flac|ogg|webm|opus|mp4)$/i)+'</select><button id="cleanbtn" style="margin-top:10px">Nettoyer et normaliser</button></section><section class="card"><h2>Générer une narration</h2><div class="row">Qwen '+badge(caps.engines?.qwen)+' Chatterbox '+badge(caps.engines?.chatterbox)+'</div><label>Texte à lire</label><textarea id="voiceText" placeholder="Inscris le texte du narrateur…"></textarea><label>Moteur</label><select id="engine"><option value="qwen">Qwen</option><option value="chatterbox">Chatterbox</option></select><button id="tts" style="margin-top:10px" '+(!caps.engines?.qwen&&!caps.engines?.chatterbox?'disabled':'')+'>Générer</button><p class="small muted">La synthèse nécessite le modèle et la référence privée installés. Les prises réelles restent utilisables.</p></section></div><section class="card"><h2>Prises disponibles</h2>'+library()+'</section>';$('#cleanbtn').onclick=()=>job('nettoyage',{source:$('#clean').value});$('#tts').onclick=()=>job('synthese',{texte:$('#voiceText').value,moteur:$('#engine').value});$('#record').onclick=async()=>{try{stream=await navigator.mediaDevices.getUserMedia({audio:true});recorder=new MediaRecorder(stream);chunks=[];recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};recorder.onstop=()=>{stream.getTracks().forEach(t=>t.stop());let mime=recorder.mimeType||'audio/webm',ext=mime.includes('mp4')?'m4a':mime.includes('ogg')?'ogg':'webm';upload(new File(chunks,'Prise-'+Date.now()+'.'+ext,{type:mime}));recorder=null};recorder.start();$('#record').disabled=true;$('#stop').disabled=false;$('#recstate').textContent='Enregistrement en cours…'}catch(e){msg('Micro indisponible : '+e.message,true)}};$('#stop').onclick=()=>recorder?.stop();bindLibrary()}
 if(tab==='Musique'){$('#page').innerHTML='<div class="grid"><section class="card"><h2>Studio MIDI Signal</h2><p class="muted">Éditer et exporter les pistes MIDI.</p><a class="action" target="_blank" rel="noopener" href="https://signal-production-5217a7ae.up.railway.app">Ouvrir Signal</a></section><section class="card"><h2>SpessaSynth</h2><p class="muted">Écouter les banques et les instruments virtuels.</p><a class="action" target="_blank" rel="noopener" href="https://spessasynth-production.up.railway.app">Ouvrir SpessaSynth</a></section><section class="card"><h2>Rendu MIDI</h2>'+badge(caps.midi)+'<label>MIDI du projet</label><select id="midi">'+options(/\.midi?$/i)+'</select><button id="rendermidi" style="margin-top:10px" '+(!caps.midi?'disabled':'')+'>Exporter en WAV</button></section></div>';$('#rendermidi').onclick=()=>job('midi',{source:$('#midi').value})}
-if(tab==='Connexions'){$('#page').innerHTML='<section class="card"><h2>État des outils</h2><div class="item"><span class="name">FFmpeg / montage</span>'+badge(caps.ffmpeg)+'</div><div class="item"><span class="name">yt-dlp</span>'+badge(caps.yt_dlp)+'</div><div class="item"><span class="name">FluidSynth</span>'+badge(caps.midi)+'</div><div class="item"><span class="name">Stockage Railway · '+E(caps.free_mb)+' Mio libres</span>'+badge(caps.persistent,'Volume persistant','Disque non garanti')+'</div><div class="item"><span class="name">Google Drive</span>'+badge(caps.drive,'Autorisation enregistrée',caps.drive_configured?'À autoriser':'Configuration OAuth manquante')+(caps.drive_configured?'<a class="action" href="/api/drive/start">Autoriser</a><button id="checkDrive" class="secondary">Vérifier</button>':'')+'</div><p class="muted small">Seuls les montages MP4 sont envoyés sur demande dans Résultats. Prime vérifie la confidentialité du dossier et le contenu de chaque copie. Les identifiants OAuth doivent être configurés sur Railway. Aucun fichier n’est publié automatiquement.</p><div class="item"><span class="name">Interface Charlie (API)</span><span class="status good">API privée</span></div><p class="muted small">API : /api/projects, /api/projects/ID/jobs et /api/media/ID. Connexion Bearer avec la clé Prime. Importer aussi les lots .prime.zip créés par Charlie.</p><div class="item"><span class="name">GitHub</span><a class="action secondary" target="_blank" rel="noopener" href="https://github.com/frederickbalmy-ctrl/ababord-premier-cloud/tree/prime-cloud">Code source</a></div></section>'}
+if(tab==='Connexions'){$('#page').innerHTML='<section class="card"><h2>État des outils</h2><div class="item"><span class="name">FFmpeg / montage</span>'+badge(caps.ffmpeg)+'</div><div class="item"><span class="name">yt-dlp</span>'+badge(caps.yt_dlp)+'</div><div class="item"><span class="name">FluidSynth</span>'+badge(caps.midi)+'</div><div class="item"><span class="name">Stockage Railway · '+E(caps.free_mb)+' Mio libres</span>'+badge(caps.persistent,'Volume persistant','Disque non garanti')+'</div><div class="item"><span class="name">Archives vers Drive · via Charlie</span><span id="drive-link-status"></span></div><p class="muted small">Suis les transferts privés dans Archives. Les vidéos envoyées vers Drive ne sont pas conservées sur le disque de Prime.</p><div class="item"><span class="name">Exports MP4 vers Drive · autorisation permanente facultative</span>'+badge(caps.drive,'Autorisation enregistrée',caps.drive_configured?'À autoriser':'Non configurée')+(caps.drive_configured?'<a class="action" href="/api/drive/start">Autoriser</a><button id="checkDrive" class="secondary">Vérifier</button>':'')+'</div><p class="muted small">Cette autorisation permet d’envoyer les montages terminés dans Résultats à la demande. Elle est indépendante du transfert des archives.</p><div class="item"><span class="name">Interface Charlie (API)</span><span class="status good">API privée</span></div><p class="muted small">API : /api/projects, /api/projects/ID/jobs et /api/media/ID. Connexion Bearer avec la clé Prime. Importer aussi les lots .prime.zip créés par Charlie.</p><div class="item"><span class="name">GitHub</span><a class="action secondary" target="_blank" rel="noopener" href="https://github.com/frederickbalmy-ctrl/ababord-premier-cloud/tree/prime-cloud">Code source</a></div></section>';
+  boardUpdate=()=>{
+    $('#drive-link-status').innerHTML=caps.drive_batch?.active ? badge(true,'Liaison active') :
+      '<span class="status">'+(caps.drive_batch?'Dernier lot dans Archives':'Aucun lot')+'</span>';
+  };
+  boardUpdate();
+}
 }
 let boardUpdate = null;
 const archiveView = location.hash === '#archives';
 if(archiveView) tab = 'Archives';
 
+function driveLink(id, label, folder=false){
+  if(typeof id!=='string'||!/^[a-zA-Z0-9_-]{1,200}$/.test(id))return '';
+  const path=folder?'drive/folders/'+id:'file/d/'+id+'/view';
+  return '<a target="_blank" rel="noopener noreferrer" href="https://drive.google.com/'+path+'">'+E(label)+' ↗</a>';
+}
+function driveBoard(batch){
+  const items=batch.items, n=items.length;
+  const count=state=>items.filter(item=>item.state===state).length;
+  const done=count('terminé'), skipped=count('déjà dans Prime'), failed=count('échec');
+  const checks=count('à vérifier'), pending=count('en attente'), running=count('en cours');
+  const list=items.map(item=>{
+    const sent=item.state==='terminé', issue=['échec','à vérifier'].includes(item.state);
+    const size=sent&&Number.isFinite(item.bytes)?' · '+(item.bytes/1048576).toLocaleString('fr-FR',{maximumFractionDigits:1})+' Mio':'';
+    return '<div class="item"><span class="name">'+E(item.name)+'.mp4'+size+
+      (issue&&item.error?'<small>'+E(item.error)+'</small>':'')+'</span>'+
+      '<span class="status '+(sent?'good':issue?'bad':'')+'">'+E(item.state)+'</span>'+
+      (sent?driveLink(item.file,'Ouvrir'):'')+'</div>';
+  }).join('');
+  const totals=[[skipped,'déjà dans Prime'],[running,'en cours'],[pending,'en attente'],[checks,'à vérifier'],[failed,'en échec']];
+  return '<section class="card drive-board"><div class="row spread"><h2>Archives sur Drive</h2>'+
+    driveLink(batch.folder,'Dossier privé',true)+'</div>'+
+    '<p class="muted">Charlie transfère les vidéos vers Drive sans garder de copie dans Prime.</p>'+
+    '<div class="row" role="status"><strong>'+done+' sur '+n+' dans Drive</strong>'+
+    totals.filter(([v])=>v).map(([v,label])=>'<span class="status">'+v+' '+label+'</span>').join('')+
+    (!batch.active&&(pending||running)?'<span class="status bad">Transfert en pause</span>':'')+'</div>'+
+    (n?'<progress aria-label="Sources traitées" value="'+(done+skipped+failed)+'" max="'+n+'"></progress>':'')+
+    '<details><summary>Détail du lot</summary>'+list+'</details></section>';
+}
 async function renderArchives(){
   const target = detail.project.id;
-  const root = document.createElement('div');
-  $('#page').replaceChildren(root);
+  const panel=document.createElement('div'), local=document.createElement('details'), root=document.createElement('div');
+  local.className='prime-local';
+  local.innerHTML='<summary>Import séparé sur le disque de Prime</summary>';
+  local.append(root);
+  $('#page').replaceChildren(panel,local);
   root.innerHTML = '<div class="card">Chargement des archives…</div>';
-  boardUpdate = null;
+  let updateLocal, lastBatch, hadBatch;
+  boardUpdate=()=>{
+    if(!root.isConnected||target!==current||detail.project.id!==target)return;
+    const batch=caps.drive_batch, hasBatch=Array.isArray(batch?.items);
+    if(hasBatch!==hadBatch){
+      local.open=!hasBatch;
+      hadBatch=hasBatch;
+    }
+    const key=JSON.stringify(batch);
+    if(key!==lastBatch){
+      const open=panel.querySelector('details')?.open;
+      panel.innerHTML=hasBatch?driveBoard(batch):'';
+      if(hasBatch&&open)panel.querySelector('details').open=true;
+      lastBatch=key;
+    }
+    if(updateLocal)updateLocal();
+  };
+  boardUpdate();
   let videos;
   try { videos = await api('/api/archives') }
   catch(e) { root.textContent=e.message; return }
@@ -74,12 +132,12 @@ async function renderArchives(){
     '<button data-set="'+num+'" class="secondary small">Choisir</button></div>'+
     ids.map(i=>'<div class="archive-line"><label><input type="checkbox" checked data-archive="'+i+'"><span>'+E(videos[i].name)+
     '<small data-state="'+i+'"></small></span></label><a href="'+E(videos[i].url)+'" target="_blank" rel="noopener noreferrer" aria-label="Voir la source · '+E(videos[i].name)+'">Source ↗</a></div>').join('')+'</section>').join('');
-  root.innerHTML = '<section class="card row spread"><div><h2 style="margin:0">Import groupé</h2><span class="muted">'+groups.size+' dossiers · '+videos.length+' vidéos · MP4</span></div>'+
+  root.innerHTML = '<section class="card row spread"><div><h2 style="margin:0">Import groupé sur Prime</h2><span class="muted">'+groups.size+' dossiers · '+videos.length+' vidéos · MP4</span></div>'+
     '<div id="archive-tally" class="row"></div></section><div class="archive-grid"><div>'+panels+'</div>'+
     '<section class="card archive-action"><h3>Projet de destination</h3><b>'+E(detail.project.name)+'</b>'+
     '<p class="muted" id="archive-space"></p><hr><div class="row spread"><strong id="archive-count"></strong>'+
     '<button id="archive-all" class="secondary small">Tout sélectionner</button></div>'+
-    '<p class="muted small">Les vidéos passent une par une dans la file. Chaque MP4 vérifié apparaît dans Médias. Limite de 100 Mio par fichier.</p>'+
+    '<p class="muted small">Ces MP4 seront conservés dans Médias sur le disque de Prime, sans envoi vers Drive. Limite de 100 Mio par fichier.</p>'+
     '<label id="archive-auth"><input type="checkbox" id="archive-rights">Je dispose des droits sur les images et le son des vidéos sélectionnées.</label>'+
     '<button id="archive-submit" disabled>Mettre en file</button>'+
     '<div id="archive-result" role="status"></div><button class="secondary" id="show-media">Voir les médias</button></section></div>';
@@ -92,7 +150,7 @@ async function renderArchives(){
     $('#archive-all').textContent=n===available&&n?'Tout désélectionner':'Tout sélectionner';
     $('#archive-all').disabled=!available||busy;
     send.disabled = !n || (!rights.checked && !caps.archives_approved) || busy || !caps.yt_dlp;
-    send.textContent=busy?'Envoi…':n?'Mettre en file ('+n+')':'Aucune vidéo sélectionnée';
+    send.textContent=busy?'Envoi…':n?'Importer sur Prime ('+n+')':'Aucune vidéo sélectionnée';
     root.querySelectorAll('[data-set]').forEach((btn,idx)=>{
       const free=Array.from(groups.values())[idx].map(i=>all[i]).filter(pending);
       btn.disabled=!free.length||busy;
@@ -110,7 +168,7 @@ async function renderArchives(){
   root.querySelectorAll('[data-set]').forEach((b,k)=>b.onclick=()=>toggle(Array.from(groups.values())[k].map(i=>all[i])));
   all.forEach(el=>el.onchange=()=>{ rights.checked=false; count() });
   rights.onchange=count;
-  boardUpdate=()=>{
+  updateLocal=()=>{
     if(!root.isConnected || target!==current || detail.project.id!==target)return;
     const states=new Map();
     for(const j of detail.jobs) if(j.archive&&!states.has(j.archive))states.set(j.archive,j);

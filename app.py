@@ -9,7 +9,7 @@ import base64
 
 BASE=Path(__file__).parent
 sys.path.insert(0,str(BASE/"Prime"))
-import montage, lots, telechargements, instruments, narration, archives
+import montage, lots, telechargements, instruments, narration, archives, drive_batch
 DATA=Path(os.environ.get("PRIME_DATA",BASE/"data")).resolve()
 MEDIA=DATA/"medias"; RESULT=DATA/"resultats"; DEMANDES=DATA/"demandes"
 DB=DATA/"prime.sqlite"
@@ -202,6 +202,7 @@ def worker(stop):
                     reason=next((x for x in known if msg.startswith(x)),type(exc).__name__)
                     print("PrimeBatch failed", a.get("number"), reason, flush=True)
         except Exception: stop.wait(1)
+relay=drive_batch.Batch(con)
 @asynccontextmanager
 async def lifespan(app):
     # Retry a local render once after a process interruption. Never repeat a delivery.
@@ -222,9 +223,16 @@ async def lifespan(app):
     except Exception as exc:
         print("PrimeBatch configuration error", type(exc).__name__, flush=True)
     stop=threading.Event(); thread=threading.Thread(target=worker,args=(stop,),daemon=True); thread.start()
+    try:
+        relay.init()
+        if relay.active():
+            threading.Thread(target=relay.expire,args=(stop,),daemon=True).start()
+    except Exception as exc:
+        print("Drive batch configuration error", type(exc).__name__, flush=True)
     yield
     stop.set()
 app=FastAPI(title="À Bâbord Prime",docs_url=None,redoc_url=None,openapi_url=None,lifespan=lifespan)
+app.include_router(relay.router)
 @app.middleware("http")
 async def secure(req:Request,call_next):
     if req.url.path=="/health": return await call_next(req)
@@ -237,6 +245,7 @@ async def secure(req:Request,call_next):
             valid=hmac.compare_digest(user,"prime") and hmac.compare_digest(pwd,key)
         elif auth.startswith("Bearer "): valid=hmac.compare_digest(auth[7:],key)
     except Exception: pass
+    if not valid: valid=relay.permitted(req)
     if not valid: return JSONResponse({"detail":"Connexion privée requise"},401,headers={"WWW-Authenticate":'Basic realm="A Babord Prime", charset="UTF-8"'})
     # Explicit same-origin protection for browser mutations (API bearer clients can omit Origin).
     origin=req.headers.get("origin")
@@ -258,7 +267,7 @@ def capabilities():
         approved=archives.approval()
     except HTTPException:
         approved=""
-    return {"archives_project":archives.project_id(approved), "archives_approved":bool(approved),
+    return {"drive_batch":relay.state(),"archives_project":archives.project_id(approved), "archives_approved":bool(approved),
             "ffmpeg":bool(shutil.which("ffmpeg")),"yt_dlp":bool(shutil.which("yt-dlp")),
             "midi":instruments.BANQUE.is_file(),"engines":engines,"drive":TOKEN_FILE.is_file(),
             "drive_configured":bool(os.environ.get("GOOGLE_CLIENT_ID") and os.environ.get("GOOGLE_CLIENT_SECRET") and os.environ.get("PRIME_PUBLIC_URL") and DRIVE_FOLDER and EXPECTED_EMAIL),
@@ -305,6 +314,10 @@ async def archive_batch(p:str,req:Request):
         body=json.loads(raw)
     except (ValueError,RecursionError):
         raise HTTPException(400,"Sélection illisible.") from None
+    if isinstance(body,dict) and isinstance(body.get('items'),list):
+        items=body['items']
+        if any(isinstance(i,dict) and relay.reserved(i.get('url')) for i in items):
+            raise HTTPException(409,"Une vidéo est déjà dans Drive ou réservée au transfert. Désélectionne-la.")
     return archives.schedule(con,p,body)
 
 @app.get("/api/media/{id}")
@@ -350,6 +363,8 @@ async def launch(p:str,req:Request):
     if k not in ("montage","nettoyage","midi","direct","plateforme","synthese","drive"): raise HTTPException(400,"Tâche inconnue")
     if k in ("direct","plateforme"):
         if not a.get("authorized"): raise HTTPException(400,"Confirme les droits sur ce média (y compris la musique).")
+        if a.get("extension")=="mp4" and relay.reserved(a.get("url")):
+            raise HTTPException(409,"Vidéo déjà dans Drive ou réservée au transfert.")
         if a.get("extension") not in (telechargements.EXT if k=="direct" else {"mp4","mp3"}): raise HTTPException(400,"Extension invalide")
         if not isinstance(a.get("url"),str) or len(a["url"])>8192: raise HTTPException(400,"Lien invalide")
     if k=="drive":
@@ -370,6 +385,8 @@ def retry(id:str):
     job=rows("SELECT * FROM jobs WHERE id=?",(id,))
     if not job or job[0]["state"] not in ("échec","interrompu"): raise HTTPException(409,"Tâche non relançable")
     j=job[0]; params=json.loads(j["params"])
+    if j["kind"] in ("direct","plateforme") and params.get("extension")=="mp4" and relay.reserved(params.get("url")):
+        raise HTTPException(409,"Vidéo déjà dans Drive ou réservée au transfert.")
     if j["kind"]=="plateforme" and params.get("archive") is True:
         # Retry an already approved video through the same duplicate check.
         row={"group":params.get("group","Archives"),"name":params.get("title","Vidéo"),"url":params["url"]}
