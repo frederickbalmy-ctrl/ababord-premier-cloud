@@ -74,6 +74,7 @@ def run():
             assert not list(app.MEDIA.iterdir())
             again=drive_batch.Batch(app.con)
             again.init()
+            assert again.state()['items'][2]['state']=='échec'
             assert not again.active()
             assert again.reserved(manifest['items'][0]['url'])
             assert not again.reserved(manifest['items'][2]['url'])

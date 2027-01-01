@@ -81,12 +81,19 @@ class Batch:
                 file TEXT NOT NULL UNIQUE, sha TEXT NOT NULL UNIQUE,
                 size INTEGER NOT NULL, seconds REAL NOT NULL, UNIQUE(folder,name))''')
             db.execute('CREATE TABLE IF NOT EXISTS closed_relays (client TEXT PRIMARY KEY)')
+            db.execute('''CREATE TABLE IF NOT EXISTS drive_failures (
+                client TEXT NOT NULL, ref TEXT NOT NULL, reason TEXT NOT NULL, PRIMARY KEY(client,ref))''')
             self.closed = bool(db.execute('SELECT 1 FROM closed_relays WHERE client=?',
                                           (conf['client'],)).fetchone())
             self.urls = {i['name']: i['url'] for i in conf['items']}
             self.items = {n: dict(name=n, state='en attente') for n in self.urls}
             for name, url in self.urls.items():
-                self.existing(db, name, url, conf['folder'])
+                if self.existing(db, name, url, conf['folder']):
+                    continue
+                failed = db.execute('SELECT reason FROM drive_failures WHERE client=? AND ref=?',
+                                    (conf['client'], ref(url))).fetchone()
+                if failed:
+                    self.items[name].update(state='échec', error=failed['reason'])
             self.config = conf
 
     def existing(self, db, name, url, folder):
@@ -186,7 +193,7 @@ class Batch:
         try:
             tmp = tempfile.TemporaryDirectory(prefix='prime-drive-', dir='/tmp')
             path = Path(tmp.name) / 'source.mp4'
-            args = dict(url=self.urls[name], authorized=True, compact=True)
+            args = dict(url=self.urls[name], authorized=True, drive_format=True)
             size, duration = archives.transfer(args, path, montage._sonder)
             with path.open('rb') as stream:
                 sha = hashlib.file_digest(stream, 'sha256').hexdigest()
@@ -205,6 +212,9 @@ class Batch:
                 reason = next((s for s in CODES if str(exc).startswith(s)), None)
                 msg = str(exc) if reason and isinstance(exc, ValueError) and 'http' not in str(exc).lower() else 'Préparation impossible.'
                 self.items[name].update(state='échec', error=msg[:150])
+                with self.connect() as db:
+                    db.execute('INSERT OR IGNORE INTO drive_failures VALUES (?,?,?)',
+                               (self.config['client'], ref(self.urls[name]), msg[:150]))
         finally:
             if tmp:
                 tmp.cleanup()

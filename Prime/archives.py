@@ -211,7 +211,10 @@ def transfer(args, dest, probe):
     url = canonical(args['url'])
     if not shutil.which('yt-dlp'):
         raise ValueError('yt-dlp absent.')
-    budget = min(100 * MIB, shutil.disk_usage(dest.parent).free - RESERVE)
+    # Drive media transits an isolated temp folder, never the persistent volume.
+    relay = args.get('drive_format') is True and dest.parent.parent == Path('/tmp') and dest.parent.name.startswith('prime-drive-')
+    free = shutil.disk_usage(dest.parent).free - RESERVE
+    budget = min(320 * MIB, free // 3) if relay else min(100 * MIB, free)
     if budget < MIB:
         raise ValueError('Espace libre insuffisant. Les fichiers existants sont conservés.')
     with tempfile.TemporaryDirectory(prefix='prime-media-') as tmp:
@@ -221,7 +224,21 @@ def transfer(args, dest, probe):
                '--max-filesize',str(budget),'-o',str(path.with_suffix('.%(ext)s')),
                '-f','bv*[height<=720][ext=mp4]+ba[ext=m4a]/b[height<=720][ext=mp4]',
                '--merge-output-format','mp4','--',url]
-        if args.get('compact'):
+        if relay:
+            # Prefer a complete, already muxed MP4. Otherwise select ordinary
+            # video/audio tracks whose expected total fits the temp allowance.
+            v = 'bv[height>=240][height<=720][ext=mp4]'
+            a = 'ba[ext=m4a]'
+            muxed = 'b[height>=240][height<=720][ext=mp4]'
+            cmd[cmd.index('-f')+1] = '/'.join([
+                f'{muxed}[filesize<={budget}]',
+                f'{v}[filesize<={int(budget*.76)}]+{a}[filesize<={int(budget*.23)}]',
+                f'{muxed}[filesize_approx<={budget}]',
+                f'{v}[filesize_approx<={int(budget*.76)}]+{a}[filesize_approx<={int(budget*.23)}]',
+                muxed, f'{v}+{a}'
+            ])
+            cmd[1:1] = ['--print','after_move:%(duration)s']
+        elif args.get('compact'):
             # Ask for an entire smaller MP4. Preserve duration and a separate audio track if needed.
             # Known stream sizes are preferred, with the hard final file ceiling still enforced.
             video_max, audio_max = int(budget * .73), int(budget * .24)
@@ -253,7 +270,7 @@ def transfer(args, dest, probe):
         video, audio, duration = probe(path)
         if not video or not audio or not duration:
             raise ValueError('Vidéo ou piste audio manquante.')
-        if args.get('compact'):
+        if relay or args.get('compact'):
             reported = proc.stdout.strip().splitlines()
             if reported and re.fullmatch(rb'[0-9]+(?:[.][0-9]+)?', reported[-1]):
                 expected = float(reported[-1])
